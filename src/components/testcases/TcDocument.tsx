@@ -7,7 +7,7 @@ import { copyRichText, wordDocument, wordTables } from '@/lib/docExport'
 import { idOf, type ReqConfig, type ReqTree } from '@/lib/requirements'
 import type { TcConfig } from '@/lib/testcases/config'
 import type { Coverage } from '@/lib/testcases/coverage'
-import { buildMatrix, buildTestCsv, buildTestDocument } from '@/lib/testcases/document'
+import { buildMatrix, buildTestCsv, buildTestDocument, type DocSort } from '@/lib/testcases/document'
 import type { RunRecord } from '@/lib/testcases/run'
 import { useAppStore } from '@/store/useAppStore'
 import { useBoardStore } from '@/store/useBoardStore'
@@ -15,6 +15,9 @@ import { useTcStore } from '@/store/useTcStore'
 import { useUiStore } from '@/store/useUiStore'
 
 type Kind = 'spec' | 'matrix'
+const SORTS: DocSort[] = ['di', 'sdv', 'srs']
+const SORT_KEY = 'tc.docSort'
+const savedSort = (): DocSort => { try { const v = localStorage.getItem(SORT_KEY) as DocSort; return SORTS.includes(v) ? v : 'di' } catch { return 'di' } }
 
 /** Document mode: the test specification or the traceability matrix, generated live from Azure DevOps. */
 export function TcDocument({ cfg, reqCfg, tree, coverage, projectName }: { cfg: TcConfig; reqCfg: ReqConfig; tree: ReqTree; coverage: Coverage; projectName: string }) {
@@ -24,6 +27,8 @@ export function TcDocument({ cfg, reqCfg, tree, coverage, projectName }: { cfg: 
   const toast = useUiStore((u) => u.toast)
   const [kind, setKind] = useState<Kind>('spec')
   const [rootDiId, setRootDiId] = useState<number | null>(null)
+  const [sort, setSort] = useState<DocSort>(savedSort)
+  const chooseSort = (v: DocSort) => { try { localStorage.setItem(SORT_KEY, v) } catch { /* ignore */ } setSort(v) }
   const releases = useTcStore((s) => s.releases)
   const runsFor = useTcStore((s) => s.runsFor)
   const [release, setRelease] = useState('')
@@ -39,8 +44,8 @@ export function TcDocument({ cfg, reqCfg, tree, coverage, projectName }: { cfg: 
   const sharedById = useMemo(() => new Map(shared.map((w) => [w.id, w])), [shared])
 
   const html = useMemo(
-    () => (kind === 'spec' ? buildTestDocument(cfg, reqCfg, tree, coverage, sharedById, { projectName, rootDiId, release: release.trim() || null, runs }) : buildMatrix(reqCfg, tree, coverage, cfg, { rootDiId })),
-    [kind, cfg, reqCfg, tree, coverage, sharedById, projectName, rootDiId, release, runs],
+    () => (kind === 'spec' ? buildTestDocument(cfg, reqCfg, tree, coverage, sharedById, { projectName, rootDiId, sort, release: release.trim() || null, runs }) : buildMatrix(reqCfg, tree, coverage, cfg, { rootDiId })),
+    [kind, cfg, reqCfg, tree, coverage, sharedById, projectName, rootDiId, sort, release, runs],
   )
 
   useEffect(() => {
@@ -91,6 +96,11 @@ export function TcDocument({ cfg, reqCfg, tree, coverage, projectName }: { cfg: 
         </select>
         {kind === 'spec' && (
           <>
+            <select className="input" style={{ width: 150 }} aria-label="Sort by" title="How the test cases are ordered" value={sort} onChange={(e) => chooseSort(e.target.value as DocSort)}>
+              <option value="di">Sort by {reqCfg.tiers[1].label}</option>
+              <option value="sdv">Sort by SDV ID</option>
+              <option value="srs">Sort by {reqCfg.tiers[2].label} ID</option>
+            </select>
             <input className="input" style={{ width: 170 }} list="tc-doc-releases" value={release} placeholder="Results for release…" onChange={(e) => setRelease(e.target.value)} />
             <datalist id="tc-doc-releases">{releases.map((r) => <option key={r} value={r} />)}</datalist>
           </>
@@ -105,7 +115,7 @@ export function TcDocument({ cfg, reqCfg, tree, coverage, projectName }: { cfg: 
           <h1>{title}</h1>
           <div ref={docRef} />
         </article>
-        <div className="req-hint">Double-click a heading to open it · Copy for Word keeps headings, tables and images</div>
+        <div className="req-hint">Double-click a {kind === 'spec' && sort !== 'di' ? 'test case' : 'heading'} to open it · Copy for Word keeps headings, tables and images</div>
       </div>
     </>
   )

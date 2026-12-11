@@ -10,6 +10,18 @@ export interface ReleaseNote {
 /** Shown once in What's New after an update to that version. Newest first; add one per release. */
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.9.1',
+    highlights: [
+      {
+        title: 'The test specification, in the order you want',
+        detail: 'Document in Test Cases has a Sort by menu. Sort by DI keeps a table under each DI, as before. Sort by SDV ID leaves out the UN and DI headings and lists every test case in one table in SDV order, with the same columns. Sort by SRS ID does the same in the order of the SRS each test case verifies, with test cases not linked to an SRS last. Boards remembers your choice.',
+      },
+    ],
+    more: [
+      'A test case that verifies several SRS lists them in ID order in the document and the CSV export.',
+    ],
+  },
+  {
     version: '1.9.0',
     highlights: [
       {
