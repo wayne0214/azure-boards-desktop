@@ -115,3 +115,69 @@ describe('test data in the document', () => {
     expect(html).toContain('@rate = 0.1; 999')
   })
 })
+
+describe('sorted by SDV ID or SRS ID', () => {
+  const wide = buildTree(rc, types, [
+    wi(10, 'Epic', { 'System.Title': 'Delivery' }),
+    wi(11, 'Feature', { 'System.Title': 'Offline capture', 'System.Parent': 10, [diId.referenceName]: 'DI-01' }),
+    wi(12, 'Feature', { 'System.Title': 'Reports', 'System.Parent': 10, [diId.referenceName]: 'DI-02' }),
+    wi(4, 'Requirement', { 'System.Title': 'Monthly report', 'System.Parent': 12, [srsId.referenceName]: 'SRS-070', [method.referenceName]: 'Test' }),
+    wi(2, 'Requirement', { 'System.Title': 'Retake photo', 'System.Parent': 11, [srsId.referenceName]: 'SRS-052', [method.referenceName]: 'Test' }),
+    wi(1, 'Requirement', { 'System.Title': 'Resume upload', 'System.Parent': 11, [srsId.referenceName]: 'SRS-041', [method.referenceName]: 'Test' }),
+  ], [])
+  const tc = (id: number, code: string, srs: number[]) => wi(id, 'Test Case', { 'System.Title': code, [sdv.referenceName]: code, [STEPS]: `<steps id="0" last="2">${step(2, 'Open', 'Opened')}</steps>` }, srs)
+  const tests = [tc(201, 'SDV-0001', [4]), tc(202, 'SDV-0002', [2]), tc(203, 'SDV-0003', [1]), tc(204, 'SDV-0004', []), tc(205, 'SDV-0005', [4, 1])]
+  const wideCov = buildCoverage(cfg, types, wide, tests)
+  const build = (o: Partial<Parameters<typeof buildTestDocument>[5]>) => buildTestDocument(cfg, rc, wide, wideCov, new Map(), { ...opts, ...o })
+  const order = (html: string) => [...html.matchAll(/<td class="c-id">([^<]*)<\/td>/g)].map((m) => m[1])
+
+  it('groups by DI unless asked otherwise', () => {
+    const html = build({})
+    expect(html).toBe(build({ sort: 'di' }))
+    expect(html).toContain('1.2&ensp;DI-02 Reports')
+    expect(order(html)).toEqual(['SDV-0002', 'SDV-0003', 'SDV-0005', 'SDV-0001', 'SDV-0004'])
+  })
+  it('by SDV ID is one table of every test case in SDV order, with no UN or DI headings', () => {
+    const html = build({ sort: 'sdv' })
+    expect(html).not.toMatch(/<h[2-4]/)
+    expect(html.match(/<table/g)).toHaveLength(1)
+    expect(order(html)).toEqual(['SDV-0001', 'SDV-0002', 'SDV-0003', 'SDV-0004', 'SDV-0005'])
+  })
+  it('keeps the same columns and cells in that table', () => {
+    const html = build({ sort: 'sdv' })
+    expect(html).toContain('<tr><th>SDV ID</th><th>SRS ID</th><th>Test Steps</th><th>Acceptance Criteria</th><th>Test Outcome</th></tr>')
+    expect(html).toContain('<tr data-id="202"><td class="c-id">SDV-0002</td><td class="c-srs">SRS-052</td><td class="c-steps"><ol><li value="1">Open</li></ol></td><td class="c-ac"><ol><li value="1">Opened</li></ol></td>')
+  })
+  it('by SRS ID is one table ordered by the lowest SRS each test case verifies, unlinked ones last', () => {
+    const html = build({ sort: 'srs' })
+    expect(html).not.toMatch(/<h[2-4]/)
+    expect(html.match(/<table/g)).toHaveLength(1)
+    expect(order(html)).toEqual(['SDV-0003', 'SDV-0005', 'SDV-0002', 'SDV-0001', 'SDV-0004'])
+  })
+  it('lists the SRS IDs of a test case in order', () => {
+    expect(build({ sort: 'srs' })).toContain('<td class="c-srs">SRS-041, SRS-070</td>')
+  })
+  it('keeps to one DI when the document is narrowed to it', () => {
+    expect(order(build({ sort: 'sdv', rootDiId: 12 }))).toEqual(['SDV-0001', 'SDV-0005'])
+    expect(order(build({ sort: 'srs', rootDiId: 11 }))).toEqual(['SDV-0003', 'SDV-0005', 'SDV-0002'])
+  })
+  it('says so when there is nothing to list', () => {
+    const html = buildTestDocument(cfg, rc, wide, buildCoverage(cfg, types, wide, []), new Map(), { ...opts, sort: 'sdv' })
+    expect(html).not.toContain('<table')
+    expect(html).toContain('No test cases yet.')
+  })
+  it('still ends with the evidence appendix for a release', () => {
+    const runs = new Map([[203, { outcome: 'fail' as const, release: 'v2.1', date: '2026-10-21', by: 'Mei Ling', criteria: [], steps: [], note: '', images: [{ url: 'https://x/att/9', caption: 'crash.png' }] }]])
+    const html = build({ sort: 'sdv', release: 'v2.1', runs })
+    expect(html).toContain('<span class="doc-outcome fail">Fail</span>')
+    expect(html).toContain('<h2>Evidence – v2.1</h2>')
+    expect(html).toContain('src="https://x/att/9"')
+  })
+  it('lists the evidence in the order of the table', () => {
+    const shot = (caption: string) => ({ outcome: 'pass' as const, release: 'v2.1', date: '2026-10-21', by: 'Mei Ling', criteria: [], steps: [], note: '', images: [{ url: `https://x/att/${caption}`, caption }] })
+    const runs = new Map([[201, shot('one.png')], [203, shot('three.png')]])
+    const evidenceOf = (html: string) => [...html.matchAll(/<h4>(SDV-\d+)/g)].map((m) => m[1])
+    expect(evidenceOf(build({ sort: 'sdv', release: 'v2.1', runs }))).toEqual(['SDV-0001', 'SDV-0003'])
+    expect(evidenceOf(build({ sort: 'srs', release: 'v2.1', runs }))).toEqual(['SDV-0003', 'SDV-0001'])
+  })
+})
