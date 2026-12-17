@@ -117,3 +117,16 @@ describe('importing over an existing test case', () => {
     expect(after.find((s) => s.kind === 'shared')).toMatchObject({ ref: (prev.find((s) => s.kind === 'shared') as { ref: number }).ref })
   })
 })
+
+describe('checking which test cases need a review', () => {
+  it('leaves closed test cases out', async () => {
+    const { useReqStore } = await import('./useReqStore')
+    await useReqStore.getState().load()
+    await useTcStore.getState().checkReviews()
+    const [id] = [...useTcStore.getState().reviewNeeded.keys()]
+    expect(id).toBeDefined()
+    useTcStore.setState((s) => ({ tests: s.tests.map((t) => (t.id === id ? { ...t, fields: { ...t.fields, 'System.State': 'Closed' } } : t)) }))
+    await useTcStore.getState().checkReviews()
+    expect(useTcStore.getState().reviewNeeded.has(id)).toBe(false)
+  })
+})

@@ -9,9 +9,11 @@ export interface Coverage {
   bySrs: Map<number, SrsCoverage>
   /** Test cases with no live SRS link. */
   unlinked: WorkItem[]
+  /** Closed test cases. They are retired: they verify nothing and stay out of the outline, the document and a run. */
+  closed: WorkItem[]
   stats: { needingTest: number; covered: number; noMethod: number }
 }
-export type TcFilter = 'all' | 'uncovered' | 'review' | 'nosteps' | 'mine'
+export type TcFilter = 'all' | 'uncovered' | 'review' | 'nosteps' | 'mine' | 'closed'
 
 /** SRS ids a test case is linked to. */
 export const srsLinks = (t: WorkItem): number[] => linkedIds(t, [TESTS_LINK])
@@ -23,7 +25,16 @@ function isRemoved(types: WorkItemType[], item: WorkItem): boolean {
   return st ? st.category === 'Removed' : /^removed$/i.test(String(item.fields['System.State']))
 }
 
-/** Which SRS are covered by which test cases; Removed SRS never need a test, Removed test cases are left out. */
+/** Closed is where a test case goes when it is no longer needed; the type has no other finished state. */
+export function isClosed(types: WorkItemType[], item: WorkItem): boolean {
+  const st = types.find((x) => x.name === item.fields['System.WorkItemType'])?.states.find((s) => s.name === item.fields['System.State'])
+  return st ? st.category === 'Completed' : /^closed$/i.test(String(item.fields['System.State']))
+}
+
+/**
+ * Which SRS are covered by which test cases. Removed SRS never need a test; Removed test cases are left out,
+ * and Closed ones are set aside in `closed`.
+ */
 export function buildCoverage(cfg: TcConfig, types: WorkItemType[], tree: ReqTree, tests: WorkItem[]): Coverage {
   const bySrs = new Map<number, SrsCoverage>()
   for (const node of tree.byId.values()) {
@@ -33,8 +44,11 @@ export function buildCoverage(cfg: TcConfig, types: WorkItemType[], tree: ReqTre
     bySrs.set(node.item.id, { node, method: raw || null, needsTest: !removed && needsTest(cfg, node.item), tests: [], removed })
   }
   const unlinked: WorkItem[] = []
-  // A removed test case verifies nothing.
-  for (const t of tests.filter((x) => !isRemoved(types, x))) {
+  const closed: WorkItem[] = []
+  for (const t of tests) {
+    // A removed test case verifies nothing, and neither does a closed one.
+    if (isRemoved(types, t)) continue
+    if (isClosed(types, t)) { closed.push(t); continue }
     const live = [...new Set(srsLinks(t))].map((id) => bySrs.get(id)).filter((c): c is SrsCoverage => !!c && !c.removed)
     if (live.length === 0) unlinked.push(t)
     for (const c of live) c.tests.push(t)
@@ -44,6 +58,7 @@ export function buildCoverage(cfg: TcConfig, types: WorkItemType[], tree: ReqTre
   return {
     bySrs,
     unlinked,
+    closed,
     stats: {
       needingTest: needing.length,
       covered: needing.filter((c) => c.tests.length > 0).length,

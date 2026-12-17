@@ -307,6 +307,8 @@ items.push(
   tc(1306, 6, 'Depot grouping handles depots with no pending reviews', [1171], [step(2, 'Open the dashboard for a depot with no pending reviews', 'The depot is hidden from the list'), step(3, 'Add a pending review to that depot', 'The depot appears with one review')], { 'Custom.LastOutcome': 'Failed', 'Custom.LastTestedRelease': 'v2.0.0' }),
   tc(1307, 7, 'Report PDF carries the depot letterhead', [1176], [step(2, 'Export a delivery report as PDF', 'A PDF file is saved'), step(3, 'Open the PDF', 'Letterhead from depot settings is on every page')]),
   tc(1308, 8, 'Retake keeps the previous photo until the new one passes', [1182], [step(2, 'Select Retake and take a photo that also fails', 'Photo check fails again'), step(3, 'Review the capture history', 'No discarded photos are attached')]),
+  // Retired: closed test cases stay out of the outline, the document and a run, and are listed under Closed.
+  tc(1309, 9, 'Upload resumes after the app is restarted (first draft)', [1164], [step(2, 'Start an upload and close the app', 'Upload resumes when the app is opened again')], { 'System.State': 'Closed', 'System.Reason': 'Obsolete', 'Custom.SDVID': 'RETIRED-1309' }),
 )
 // Items in the other demo projects: they show only in My Work, never on the Contoso Mobile board.
 const elsewhere: WorkItem[] = [

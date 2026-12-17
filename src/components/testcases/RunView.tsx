@@ -46,8 +46,8 @@ export function RunView({ cfg, reqCfg, tree, coverage }: { cfg: TcConfig; reqCfg
   const releaseOptions = [...new Set([...tags.offered, ...(planFor && planFor.id === planState.planId ? planVersions(planState) : []), ...s.releases])]
   const openPlan = (id: number) => { void usePlanStore.getState().openPlan(id); useUiStore.getState().setView('plans') }
 
-  // Every test case, in SDV order.
-  const all = useMemo(() => [...s.tests].sort((a, b) => sdvOf(cfg, a).localeCompare(sdvOf(cfg, b), undefined, { numeric: true })), [s.tests, cfg])
+  // Every test case still in use, in SDV order; a closed one is retired and is not run.
+  const all = useMemo(() => s.tests.filter((t) => !coverage.closed.includes(t)).sort((a, b) => sdvOf(cfg, a).localeCompare(sdvOf(cfg, b), undefined, { numeric: true })), [s.tests, coverage, cfg])
   useEffect(() => {
     if (!release.trim()) { setRuns(new Map()); return }
     let live = true

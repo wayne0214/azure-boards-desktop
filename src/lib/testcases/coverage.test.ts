@@ -90,3 +90,32 @@ describe('removed test cases', () => {
     expect(cov.stats.covered).toBe(0)
   })
 })
+
+describe('closed test cases', () => {
+  const live = item(108, 'Test Case', {}, [1])
+  const retired = item(109, 'Test Case', { 'System.State': 'Closed' }, [1, 3])
+  const retiredLoose = item(110, 'Test Case', { 'System.State': 'Closed' })
+  const cov = buildCoverage(cfg, types, tree, [live, retired, retiredLoose])
+
+  it('are retired: they neither cover an SRS nor show as unlinked', () => {
+    expect(cov.bySrs.get(1)!.tests).toEqual([live])
+    expect(cov.bySrs.get(3)!.tests).toEqual([])
+    expect(cov.unlinked).toEqual([])
+    expect(cov.stats).toEqual({ needingTest: 2, covered: 1, noMethod: 1 })
+  })
+
+  it('are kept apart, so they can still be found', () => {
+    expect(cov.closed).toEqual([retired, retiredLoose])
+    expect(buildCoverage(cfg, types, tree, [live]).closed).toEqual([])
+  })
+
+  it('are told by the state name when the type does not list its states', () => {
+    const bare = types.map((t) => ({ ...t, states: [] }))
+    expect(buildCoverage(cfg, bare, tree, [live, retired]).closed).toEqual([retired])
+  })
+
+  it('do not include removed ones', () => {
+    const gone = item(111, 'Test Case', { 'System.State': 'Removed' }, [1])
+    expect(buildCoverage(cfg, types, tree, [gone]).closed).toEqual([])
+  })
+})

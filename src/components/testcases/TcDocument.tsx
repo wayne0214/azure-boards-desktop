@@ -37,9 +37,10 @@ export function TcDocument({ cfg, reqCfg, tree, coverage, projectName }: { cfg: 
     const r = release.trim()
     if (!r) { setRuns(new Map()); return }
     let live = true
-    void runsFor(tests.map((t) => t.id), r).then((m) => { if (live) setRuns(m) })
+    // Closed test cases are not in the document, so their runs are not looked up.
+    void runsFor(tests.filter((t) => !coverage.closed.includes(t)).map((t) => t.id), r).then((m) => { if (live) setRuns(m) })
     return () => { live = false }
-  }, [release, tests, runsFor])
+  }, [release, tests, coverage, runsFor])
   const docRef = useRef<HTMLDivElement>(null)
   const sharedById = useMemo(() => new Map(shared.map((w) => [w.id, w])), [shared])
 

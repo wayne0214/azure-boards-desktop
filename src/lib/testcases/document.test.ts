@@ -181,3 +181,21 @@ describe('sorted by SDV ID or SRS ID', () => {
     expect(evidenceOf(build({ sort: 'srs', release: 'v2.1', runs }))).toEqual(['SDV-0003', 'SDV-0001'])
   })
 })
+
+describe('closed test cases', () => {
+  const old = (id: number, srs: number[]) => wi(id, 'Test Case', { 'System.Title': 'Old draft', 'System.State': 'Closed', [sdv.referenceName]: `RETIRED-${id}`, [STEPS]: `<steps id="0" last="2">${step(2, 'Open', 'Opened')}</steps>` }, srs)
+  const c = buildCoverage(cfg, types, tree, [t1, old(301, [1]), old(302, [])])
+  const sharedById = new Map([[500, shared]])
+
+  it('are left out of the test specification, however it is sorted', () => {
+    for (const sort of ['di', 'sdv', 'srs'] as const) {
+      const html = buildTestDocument(cfg, rc, tree, c, sharedById, { ...opts, sort })
+      expect(html).not.toContain('RETIRED')
+      expect(html).toContain('SDV-0001')
+    }
+  })
+  it('are left out of the traceability matrix and the CSV', () => {
+    expect(buildMatrix(rc, tree, c, cfg)).not.toContain('RETIRED')
+    expect(buildTestCsv(cfg, rc, tree, c, sharedById)).not.toContain('RETIRED')
+  })
+})

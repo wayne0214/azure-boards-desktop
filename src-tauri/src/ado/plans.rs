@@ -333,24 +333,113 @@ pub async fn create_suite(client: &AdoClient, project: &str, plan: i64, input: &
     suite_from(&created).ok_or_else(|| AppError::internal("Test Plans did not return the new suite."))
 }
 
-/// Add test cases to a static suite; with configurations, one point per configuration instead of the suite's defaults.
+/// The body that adds test cases to a suite, or gives ones already in it their points: a point per configuration each.
+pub fn suite_cases_body(ids: &[i64], configuration_ids: &[i64]) -> Value {
+    let points: Vec<Value> = configuration_ids.iter().map(|c| json!({ "configurationId": c })).collect();
+    json!(ids.iter().map(|id| json!({ "workItem": { "id": id }, "pointAssignments": points })).collect::<Vec<_>>())
+}
+
+fn parent_of(suite: &Value) -> Option<i64> {
+    let own = id_of(suite.get("id"));
+    id_of(suite.get("parentSuite").and_then(|p| p.get("id"))).filter(|p| Some(*p) != own)
+}
+
+/// The configurations a suite itself names for its new points. Empty when it has none, or when it takes them from
+/// the suite above: Azure DevOps keeps a suite's old list after it is switched back to inheriting.
+pub fn default_configuration_ids(suite: &Value) -> Vec<i64> {
+    let inherits = suite.get("inheritDefaultConfigurations").and_then(|x| x.as_bool()) == Some(true);
+    if inherits && parent_of(suite).is_some() {
+        return Vec::new();
+    }
+    let list = suite.get("defaultConfigurations").and_then(|v| v.as_array());
+    list.map(|l| l.iter().filter_map(|c| id_of(c.get("id"))).collect()).unwrap_or_default()
+}
+
+/// Of the test cases to add, given the ones the suite already holds: those that are new, and those that sit in
+/// the suite without a point. One that has a point is left as it is, and so is one whose points were not
+/// reported: setting configurations replaces the ones a test case has, so it is only done when it has none.
+pub fn new_and_pointless(ids: &[i64], held: &[Value]) -> (Vec<i64>, Vec<i64>) {
+    let no_points = |v: &Value| v.get("pointAssignments").and_then(|p| p.as_array()).map(|p| p.is_empty());
+    let held: std::collections::HashMap<i64, Option<bool>> =
+        held.iter().filter_map(|v| Some((id_of(v.get("workItem").and_then(|w| w.get("id")))?, no_points(v)))).collect();
+    let new = ids.iter().copied().filter(|id| !held.contains_key(id)).collect();
+    let pointless = ids.iter().copied().filter(|id| held.get(id) == Some(&Some(true))).collect();
+    (new, pointless)
+}
+
+/// What to say when test cases already in the suite could not be given points, after any new ones went in.
+pub fn pointless_failed(added: usize, pointless: usize, why: &str) -> String {
+    let cases = |n: usize| format!("{n} test case{}", if n == 1 { "" } else { "s" });
+    let place = if pointless == 1 { "its place" } else { "their place" };
+    if added == 0 {
+        return format!("{} already in the suite could not be given {place} in the plan: {why}", cases(pointless));
+    }
+    let were = if added == 1 { "was" } else { "were" };
+    format!("{} {were} added, but {pointless} already in the suite could not be given {place} in the plan: {why}", cases(added))
+}
+
+/// How far up a plan's suites to look for configurations; suites nest a few levels, and this ends a loop in bad data.
+const SUITE_DEPTH: usize = 20;
+/// Test case ids asked about in one request, to keep its address short.
+const HELD_CHUNK: usize = 200;
+
+/// The configurations a suite gives new points: its own, else those of the nearest suite above it that has any,
+/// else the project's default ones. Retired configurations cannot take points and are left out.
+async fn suite_configurations(client: &AdoClient, project: &str, plan: i64, suite: i64) -> AppResult<Vec<i64>> {
+    let active = configurations(client, project).await?;
+    let mut id = suite;
+    for _ in 0..SUITE_DEPTH {
+        let v: Value = client.get(&client.url(&format!("/{}/_apis/testplan/Plans/{plan}/suites/{id}", enc(project)))).await?;
+        let own: Vec<i64> = default_configuration_ids(&v).into_iter().filter(|c| active.iter().any(|a| a.id == *c)).collect();
+        if !own.is_empty() {
+            return Ok(own);
+        }
+        match parent_of(&v) {
+            Some(parent) => id = parent,
+            None => break,
+        }
+    }
+    Ok(active.into_iter().filter(|c| c.is_default).map(|c| c.id).collect())
+}
+
+/// Which of these test cases the suite already holds, each with the points it has.
+async fn held_cases(client: &AdoClient, path: &str, ids: &[i64]) -> AppResult<Vec<Value>> {
+    let mut held: Vec<Value> = Vec::new();
+    for chunk in ids.chunks(HELD_CHUNK) {
+        let list = chunk.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+        match all(client, &format!("{path}?testIds={list}&expand=true")).await {
+            Ok(page) => held.extend(page),
+            // Asking about some test cases did not work here: read the whole suite instead.
+            Err(_) => return all(client, path).await,
+        }
+    }
+    Ok(held)
+}
+
+/// Add test cases to a static suite, with a point per configuration: the ones given, or the suite's own.
+///
+/// Azure DevOps makes points only for the configurations named in the request. A test case added with none is in
+/// the suite (Define in the web portal) but has no point, so no plan shows it and it cannot be run. So the suite's
+/// configurations are looked up and sent, and a test case already in the suite without a point is given its points.
 pub async fn add_cases(client: &AdoClient, project: &str, plan: i64, suite: i64, ids: &[i64], configuration_ids: &[i64]) -> AppResult<()> {
     if ids.is_empty() {
         return Ok(());
     }
-    let body: Vec<Value> = ids
-        .iter()
-        .map(|id| {
-            let mut v = json!({ "workItem": { "id": id } });
-            if !configuration_ids.is_empty() {
-                v["pointAssignments"] = json!(configuration_ids.iter().map(|c| json!({ "configurationId": c })).collect::<Vec<_>>());
-            }
-            v
-        })
-        .collect();
-    let _: Value = client
-        .post_json(&client.url(&format!("/{}/_apis/testplan/Plans/{plan}/Suites/{suite}/TestCase", enc(project))), &json!(body))
-        .await?;
+    let configs = if configuration_ids.is_empty() { suite_configurations(client, project, plan, suite).await? } else { configuration_ids.to_vec() };
+    if configs.is_empty() {
+        return Err(AppError::validation("There is no configuration to give these test cases. Choose at least one configuration."));
+    }
+    let path = format!("/{}/_apis/testplan/Plans/{plan}/Suites/{suite}/TestCase", enc(project));
+    let (new, pointless) = new_and_pointless(ids, &held_cases(client, &path, ids).await?);
+    if !new.is_empty() {
+        let _: Value = client.post_json(&client.url(&path), &suite_cases_body(&new, &configs)).await?;
+    }
+    if !pointless.is_empty() {
+        let _: Value = client
+            .patch_json(&client.url(&path), &suite_cases_body(&pointless, &configs))
+            .await
+            .map_err(|e| AppError { message: pointless_failed(new.len(), pointless.len(), &e.message), ..e })?;
+    }
     Ok(())
 }
 
@@ -487,6 +576,48 @@ pub struct RunOutcome {
     pub published: usize,
 }
 
+/// Azure DevOps keeps no build number on a test run that no pipeline build made, and it lists a plan's runs with
+/// little more than their names. So the version a run tested is written into its name, as "[version 0.4.0]".
+const VERSION_OPEN: &str = "[version ";
+/// The longest name Azure DevOps takes for a test run.
+pub const RUN_NAME_MAX: usize = 256;
+const VERSION_MAX: usize = 100;
+/// How Boards named its runs before it wrote the version that way: "Manual run 0.2.0 · Ann", "Marked 0.2.0", "SDV run 0.2.0".
+const OLD_RUN_NAMES: &[&str] = &["Manual run ", "Marked ", "SDV run "];
+
+/// Where "[version …]" sits in a run name, and the version in it.
+fn version_marker(name: &str) -> Option<(std::ops::Range<usize>, &str)> {
+    // Lower-casing ASCII only leaves every byte where it was.
+    let start = name.to_ascii_lowercase().find(VERSION_OPEN)?;
+    let from = start + VERSION_OPEN.len();
+    let end = from + name[from..].find(']')?;
+    Some((start..end + 1, name[from..end].trim()))
+}
+
+/// A run's name with the version it tested at its end. Without a version, the name as it is.
+pub fn run_name(name: &str, version: Option<&str>) -> String {
+    let Some(version) = version.map(str::trim).filter(|v| !v.is_empty()) else { return name.to_string() };
+    let base = match version_marker(name) {
+        Some((at, _)) => format!("{}{}", &name[..at.start], &name[at.end..]),
+        None => name.to_string(),
+    };
+    let marker = format!(" {VERSION_OPEN}{}]", version.chars().take(VERSION_MAX).collect::<String>().trim_end());
+    // A long name is cut, never the version.
+    let base: String = base.trim().chars().take(RUN_NAME_MAX.saturating_sub(marker.chars().count())).collect();
+    format!("{}{marker}", base.trim_end())
+}
+
+/// The version a run's name says it tested.
+pub fn version_in_name(name: &str) -> Option<String> {
+    if let Some((_, version)) = version_marker(name) {
+        return (!version.is_empty()).then(|| version.to_string());
+    }
+    let rest = OLD_RUN_NAMES.iter().find_map(|old| name.strip_prefix(old))?;
+    let version = rest.split(" · ").next().unwrap_or_default().trim();
+    // A version has a number in it; a name someone typed ("Marked as flaky") mostly has none there.
+    version.chars().any(|c| c.is_ascii_digit()).then(|| version.to_string())
+}
+
 fn trimmed(s: &Option<String>, max: usize) -> Option<String> {
     s.as_ref().map(|x| x.trim()).filter(|x| !x.is_empty()).map(|x| x.chars().take(max).collect())
 }
@@ -557,7 +688,10 @@ pub async fn publish_run(client: &AdoClient, project: &str, input: &RunInput) ->
     let mut point_ids: Vec<i64> = input.results.iter().map(|r| r.point_id).collect();
     point_ids.sort_unstable();
     point_ids.dedup();
-    let mut body = json!({ "name": input.name, "plan": { "id": input.plan_id.to_string() }, "pointIds": point_ids, "automated": input.automated, "state": "InProgress" });
+    // The version goes into the run's name: that is the one place Azure DevOps keeps it and lists it from.
+    let name = run_name(&input.name, input.build_number.as_deref());
+    let mut body = json!({ "name": name, "plan": { "id": input.plan_id.to_string() }, "pointIds": point_ids, "automated": input.automated, "state": "InProgress" });
+    // Kept for a run a pipeline build made; without such a build Azure DevOps drops it.
     if let Some(b) = trimmed(&input.build_number, 256) {
         body["buildReference"] = json!({ "number": b });
     }
@@ -623,7 +757,7 @@ const RUN_CAP: usize = 2000;
 pub struct TpRun {
     pub id: i64,
     pub name: String,
-    /// The version the run tested, as Boards sends it in `buildReference.number`.
+    /// The version the run tested: the one written in its name, else its pipeline build's number.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub build_number: Option<String>,
     pub state: String,
@@ -635,14 +769,17 @@ pub struct TpRun {
 }
 
 pub fn run_from(v: &Value) -> Option<TpRun> {
-    // Azure DevOps reports the build number in different places depending on how the run was made.
-    let build = v
-        .get("buildConfiguration")
-        .and_then(|b| opt_s(b, "number"))
-        .or_else(|| v.get("build").and_then(|b| opt_s(b, "number").or_else(|| opt_s(b, "name"))));
+    let name = s(v, "name");
+    // A pipeline's run has a build, reported in different places depending on how the run was made. Any other
+    // run has none, so its name carries the version.
+    let build = version_in_name(&name).or_else(|| {
+        v.get("buildConfiguration")
+            .and_then(|b| opt_s(b, "number"))
+            .or_else(|| v.get("build").and_then(|b| opt_s(b, "number").or_else(|| opt_s(b, "name"))))
+    });
     Some(TpRun {
         id: id_of(v.get("id"))?,
-        name: s(v, "name"),
+        name,
         build_number: build.map(|b| b.trim().to_string()).filter(|b| !b.is_empty()),
         state: s(v, "state"),
         is_automated: v.get("isAutomated").and_then(|x| x.as_bool()).unwrap_or(false),
@@ -749,6 +886,60 @@ mod tests {
     }
 
     #[test]
+    fn adding_cases_names_a_point_per_configuration() {
+        assert_eq!(
+            suite_cases_body(&[5, 6], &[3, 4]),
+            json!([
+                { "workItem": { "id": 5 }, "pointAssignments": [{ "configurationId": 3 }, { "configurationId": 4 }] },
+                { "workItem": { "id": 6 }, "pointAssignments": [{ "configurationId": 3 }, { "configurationId": 4 }] },
+            ])
+        );
+    }
+
+    #[test]
+    fn reads_the_configurations_a_suite_gives_new_points() {
+        let own = json!({ "id": 71, "inheritDefaultConfigurations": false, "parentSuite": { "id": 70 }, "defaultConfigurations": [{ "id": 3, "name": "macOS" }, { "id": "4" }] });
+        assert_eq!(default_configuration_ids(&own), vec![3, 4]);
+        assert!(default_configuration_ids(&json!({ "id": 72, "inheritDefaultConfigurations": true })).is_empty());
+        assert!(default_configuration_ids(&json!({ "id": 73, "defaultConfigurations": [] })).is_empty());
+    }
+
+    #[test]
+    fn a_suite_that_inherits_leaves_its_configurations_to_the_suite_above() {
+        // Azure DevOps keeps a suite's old list when it is switched back to inheriting.
+        let stale = json!({ "id": 71, "inheritDefaultConfigurations": true, "parentSuite": { "id": 70 }, "defaultConfigurations": [{ "id": 9 }] });
+        assert!(default_configuration_ids(&stale).is_empty());
+        // The top suite has nothing above it to inherit from.
+        let root = json!({ "id": 70, "inheritDefaultConfigurations": true, "defaultConfigurations": [{ "id": 3 }] });
+        assert_eq!(default_configuration_ids(&root), vec![3]);
+    }
+
+    #[test]
+    fn a_case_in_the_suite_without_a_point_gets_points_instead_of_being_added_again() {
+        let held = [
+            json!({ "workItem": { "id": 5 }, "pointAssignments": [{ "id": 900, "configurationId": 3 }] }),
+            json!({ "workItem": { "id": 6 }, "pointAssignments": [] }),
+            json!({ "workItem": { "id": "7" }, "pointAssignments": [] }),
+        ];
+        // 5 has its point and is left alone; 6 and 7 sit in the suite with none; 8 is new.
+        assert_eq!(new_and_pointless(&[5, 6, 7, 8], &held), (vec![8], vec![6, 7]));
+        assert_eq!(new_and_pointless(&[8, 9], &[]), (vec![8, 9], vec![]));
+    }
+
+    #[test]
+    fn a_case_whose_points_were_not_reported_is_left_alone() {
+        // Setting configurations replaces the ones a test case has, so it is only done when it is known to have none.
+        let held = [json!({ "workItem": { "id": 7 } }), json!({ "workItem": { "id": 8 }, "pointAssignments": null })];
+        assert_eq!(new_and_pointless(&[7, 8], &held), (vec![], vec![]));
+    }
+
+    #[test]
+    fn says_what_was_added_when_giving_points_fails() {
+        assert_eq!(pointless_failed(2, 1, "Nope."), "2 test cases were added, but 1 already in the suite could not be given its place in the plan: Nope.");
+        assert_eq!(pointless_failed(0, 3, "Nope."), "3 test cases already in the suite could not be given their place in the plan: Nope.");
+    }
+
+    #[test]
     fn inactive_configurations_are_left_out() {
         assert!(configuration_from(&json!({ "id": 1, "name": "Windows 11", "state": "active", "isDefault": true })).unwrap().is_default);
         assert!(configuration_from(&json!({ "id": 2, "name": "Windows 7", "state": "inactive" })).is_none());
@@ -818,6 +1009,49 @@ mod tests {
         assert_eq!(a[1]["actionPath"], "0000000300000002");
         assert_eq!(a.as_array().unwrap().len(), 2);
         assert!(result_body(7, &PointResult { step_results: vec![], ..r }).unwrap().get("iterationDetails").is_none());
+    }
+
+    #[test]
+    fn a_run_carries_its_version_in_its_name() {
+        assert_eq!(run_name("Automated · results.json", Some("0.4.0")), "Automated · results.json [version 0.4.0]");
+        assert_eq!(run_name("Automated run", None), "Automated run");
+        assert_eq!(run_name("Automated run", Some("  ")), "Automated run");
+        // Once, and with the version the run is published under.
+        assert_eq!(run_name("Smoke [version 0.4.0]", Some("0.4.0")), "Smoke [version 0.4.0]");
+        assert_eq!(run_name("Smoke [version 0.3.0]", Some("0.4.0")), "Smoke [version 0.4.0]");
+        // A long name is cut; the version never is.
+        let long = run_name(&"é".repeat(400), Some("1.0.0"));
+        assert_eq!(long.chars().count(), RUN_NAME_MAX);
+        assert!(long.ends_with(" [version 1.0.0]"));
+    }
+
+    #[test]
+    fn reads_the_version_from_a_run_name() {
+        assert_eq!(version_in_name("Playwright main@abc1234 on host [version 0.2.0-alpha.16]").as_deref(), Some("0.2.0-alpha.16"));
+        assert_eq!(version_in_name("[Version 1.0.0] smoke").as_deref(), Some("1.0.0"));
+        assert_eq!(version_in_name("Smoke [version ]"), None);
+        assert_eq!(version_in_name("Automated · results.json · 2026-12-17"), None);
+        // The names Boards gave its runs before it wrote the version this way.
+        assert_eq!(version_in_name("Manual run 0.2.0 · Ann Lee").as_deref(), Some("0.2.0"));
+        assert_eq!(version_in_name("Marked 0.4.0 · Ann Lee").as_deref(), Some("0.4.0"));
+        assert_eq!(version_in_name("Marked 0.4.0").as_deref(), Some("0.4.0"));
+        assert_eq!(version_in_name("SDV run 1.0.0-rc.1").as_deref(), Some("1.0.0-rc.1"));
+        assert_eq!(version_in_name("Manual run"), None);
+        assert_eq!(version_in_name("Manual run  · Ann Lee"), None);
+        // A name someone typed that only starts like one of those.
+        assert_eq!(version_in_name("Marked as flaky"), None);
+    }
+
+    #[test]
+    fn a_run_without_a_pipeline_build_takes_its_version_from_its_name() {
+        // Azure DevOps keeps no build number on a run that no pipeline build made, and lists a plan's runs without it.
+        let listed = json!({ "id": 372, "name": "Playwright main@abc1234 on host [version 0.2.0-alpha.16]", "isAutomated": true, "state": "Completed", "totalTests": 2, "passedTests": 2 });
+        assert_eq!(run_from(&listed).unwrap().build_number.as_deref(), Some("0.2.0-alpha.16"));
+        assert_eq!(run_from(&json!({ "id": 206, "name": "Manual run 0.2.0 · Ann Lee" })).unwrap().build_number.as_deref(), Some("0.2.0"));
+        // The version written on the run wins over the pipeline's own build number.
+        let both = json!({ "id": 9, "name": "Nightly [version 1.0.0]", "build": { "name": "20261023.1" } });
+        assert_eq!(run_from(&both).unwrap().build_number.as_deref(), Some("1.0.0"));
+        assert_eq!(run_from(&json!({ "id": 10, "name": "Nightly" })).unwrap().build_number, None);
     }
 
     #[test]
