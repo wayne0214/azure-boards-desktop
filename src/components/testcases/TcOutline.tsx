@@ -18,6 +18,7 @@ const FILTERS: { v: TcFilter; l: string }[] = [
   { v: 'review', l: 'Needs review' },
   { v: 'nosteps', l: 'No steps' },
   { v: 'mine', l: 'Mine' },
+  { v: 'closed', l: 'Closed' },
 ]
 
 const METHOD_NOTE_KEY = 'tc.methodNote.dismissed'
@@ -50,21 +51,29 @@ export function TcOutline({ tree, coverage, srsTypeName, labels }: { tree: ReqTr
     return !!a && !!me && (a.id === me.userId || a.displayName === me.userName)
   }
 
-  const counts = useMemo(() => ({
-    uncovered: [...coverage.bySrs.values()].filter((c) => c.needsTest && c.tests.length === 0).length,
-    nosteps: s.tests.filter((t) => !hasSteps(t)).length,
-    review: s.reviewNeeded.size,
-  }), [coverage, s.tests, s.reviewNeeded])
+  // Closed test cases are retired, so they are counted on their own and nowhere else.
+  const counts = useMemo(() => {
+    const closed = new Set(coverage.closed.map((t) => t.id))
+    return {
+      uncovered: [...coverage.bySrs.values()].filter((c) => c.needsTest && c.tests.length === 0).length,
+      nosteps: s.tests.filter((t) => !closed.has(t.id) && !hasSteps(t)).length,
+      review: [...s.reviewNeeded.keys()].filter((id) => !closed.has(id)).length,
+      closed: closed.size,
+    }
+  }, [coverage, s.tests, s.reviewNeeded])
 
   const rows = useMemo(() => {
     const q = s.search.trim().toLowerCase()
     const filtering = s.filter !== 'all' || !!q
+    const found = (t: WorkItem) => !q || `${sdvOf(cfg, t)} ${titleOf(t)} ${t.id}`.toLowerCase().includes(q)
+    // Closed test cases sit outside the requirement tree: the Closed filter is the one place they are listed.
+    if (s.filter === 'closed') return coverage.closed.filter(found).map((t): Row => ({ kind: 'tc', key: `tc-${t.id}`, test: t, srsId: null, depth: 0, parent: null }))
     const tcOk = (t: WorkItem) => {
       if (s.filter === 'uncovered') return false
       if (s.filter === 'review' && !s.reviewNeeded.has(t.id)) return false
       if (s.filter === 'nosteps' && hasSteps(t)) return false
       if (s.filter === 'mine' && !isMine(t)) return false
-      return !q || `${sdvOf(cfg, t)} ${titleOf(t)} ${t.id}`.toLowerCase().includes(q)
+      return found(t)
     }
     const srsOk = (c: SrsCoverage) => {
       if (s.filter === 'uncovered') { if (!(c.needsTest && c.tests.length === 0)) return false }
@@ -118,6 +127,8 @@ export function TcOutline({ tree, coverage, srsTypeName, labels }: { tree: ReqTr
   const filtering = s.filter !== 'all' || !!s.search.trim()
 
   const newTestFor = (r: NavRow) => {
+    // A new test case would not show among the closed ones.
+    if (s.filter === 'closed') return
     if (r.kind === 'srs') void s.create(r.cov.node.item.id)
     else if (r.kind === 'tc') void s.create(r.srsId)
   }
@@ -172,8 +183,8 @@ export function TcOutline({ tree, coverage, srsTypeName, labels }: { tree: ReqTr
           </button>
         </div>
         <div className="tc-filters">
-          {FILTERS.map((f) => {
-            const n = f.v === 'uncovered' ? counts.uncovered : f.v === 'nosteps' ? counts.nosteps : f.v === 'review' ? counts.review : 0
+          {FILTERS.filter((f) => f.v !== 'closed' || counts.closed > 0 || s.filter === 'closed').map((f) => {
+            const n = f.v === 'uncovered' ? counts.uncovered : f.v === 'nosteps' ? counts.nosteps : f.v === 'review' ? counts.review : f.v === 'closed' ? counts.closed : 0
             return (
               <button key={f.v} type="button" className={`tc-chip ${s.filter === f.v ? 'on' : ''}`} onClick={() => s.setFilter(f.v)}>
                 {f.l}{n > 0 && ` (${n})`}
@@ -239,7 +250,7 @@ export function TcOutline({ tree, coverage, srsTypeName, labels }: { tree: ReqTr
                     <span className="req-name" title={titleOf(t)}>{titleOf(t)}</span>
                     {(outcome === 'Passed' || outcome === 'Failed') && <i className={`tc-dot ${outcome === 'Passed' ? 'pass' : 'fail'}`} title={`Last run: ${outcome}`} />}
                     {s.reviewNeeded.has(t.id) && <span className="tc-pill warn" title="A linked SRS changed after this test case was last reviewed">review</span>}
-                    {r.srsId === null && <span className="tc-pill no">no SRS</span>}
+                    {r.srsId === null && s.filter !== 'closed' && <span className="tc-pill no">no SRS</span>}
                   </div>
                 )
               })}

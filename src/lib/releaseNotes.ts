@@ -10,6 +10,24 @@ export interface ReleaseNote {
 /** Shown once in What's New after an update to that version. Newest first; add one per release. */
 export const RELEASE_NOTES: ReleaseNote[] = [
   {
+    version: '1.9.2',
+    highlights: [
+      {
+        title: 'Closed test cases stay out of the way',
+        detail: 'A test case in the Closed state is retired. It no longer appears in the Test Cases outline, the test specification, the traceability matrix, the CSV export or the Run list, and it no longer counts as covering its SRS. To find one again, choose the Closed filter in the outline.',
+      },
+      {
+        title: 'Results show under the version they were run on',
+        detail: 'Azure DevOps did not keep the version Boards sent with a test run, so "On <version>" in Test Plans and the version report stayed empty. Boards now writes the version at the end of the run name, as "[version 0.4.0]", and reads it from there. Runs Boards recorded earlier (Manual run, Marked and SDV run) get their version back from their name. Earlier imports have none: import them again.',
+      },
+      {
+        title: 'Test cases added to a suite always show in the plan',
+        detail: 'Adding test cases to a suite in Test Plans without ticking a configuration now gives them the suite\'s configurations. Before, they were added with none, so they showed under Define in Azure DevOps but not in the plan, and could not be added again. Add such a test case once more and it gets its place in the plan.',
+      },
+    ],
+    more: [],
+  },
+  {
     version: '1.9.1',
     highlights: [
       {

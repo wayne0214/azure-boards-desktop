@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { api } from '@/lib/api'
 import { linkedIds, plainText } from '@/lib/requirements'
 import { STEPS, TESTS_LINK, tcConfig, type TcConfig } from '@/lib/testcases/config'
-import type { TcFilter } from '@/lib/testcases/coverage'
+import { isClosed, type TcFilter } from '@/lib/testcases/coverage'
 import type { PlannedCase } from '@/lib/testcases/importPlan'
 import { nextSdvId, sdvAfterCreate } from '@/lib/testcases/sdv'
 import { baselineRev, reviewMarks, specChangedSince, withReviewMark, type SpecChange } from '@/lib/testcases/review'
@@ -336,7 +336,10 @@ export const useTcStore = create<TcState>((set, get) => ({
     const fields = [srsTier.textField?.referenceName, req.cfg.acceptanceField?.referenceName].filter((x): x is string => !!x)
     const srsById = new Map(req.items.filter((i) => i.fields['System.WorkItemType'] === srsTier.type.name).map((i) => [i.id, i]))
     const out = new Map<number, { srsId: number; change: SpecChange }[]>()
+    const types = useBoardStore.getState().ctx?.workItemTypes ?? []
     for (const t of get().tests) {
+      // A closed test case is retired: nobody has to review it against its SRS again.
+      if (isClosed(types, t)) continue
       const marks = reviewMarks(t)
       for (const srsId of linkedIds(t, [TESTS_LINK])) {
         const srs = srsById.get(srsId)

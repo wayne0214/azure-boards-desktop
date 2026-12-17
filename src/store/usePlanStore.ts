@@ -294,6 +294,8 @@ export const usePlanStore = create<PlanState>((set, get) => ({
       return true
     } catch (e) {
       useUiStore.getState().toast({ kind: 'error', title: 'Could not add the test cases', detail: accessHint(e, 'add test cases to the suite') })
+      // Some of them may have gone in before the failure: show the suite as it now is.
+      await get().loadPoints(suiteId, { force: true })
       return false
     }
   },

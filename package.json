@@ -1,7 +1,7 @@
 {
   "name": "azure-boards-desktop",
   "private": true,
-  "version": "1.9.1",
+  "version": "1.9.2-rc.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -40,7 +40,7 @@
     "@vitejs/plugin-react": "^5.2.0",
     "jsdom": "^29.1.1",
     "typescript": "^5.9.0",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "vitest": "^5.0.5"
   }
 }

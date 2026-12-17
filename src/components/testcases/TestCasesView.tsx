@@ -70,7 +70,7 @@ export function TestCasesView() {
       <div className="req-head">
         <div className="req-title">
           <strong>Test Cases</strong>
-          {coverage && !loading && <span className="faint">{s.tests.length} SDV · covering {coverage.stats.covered} of {coverage.stats.needingTest} {srsLabel}</span>}
+          {coverage && !loading && <span className="faint">{s.tests.length - coverage.closed.length} SDV · covering {coverage.stats.covered} of {coverage.stats.needingTest} {srsLabel}</span>}
         </div>
         <div className="segmented">
           {MODES.map(({ v, l, icon: Icon }) => (
